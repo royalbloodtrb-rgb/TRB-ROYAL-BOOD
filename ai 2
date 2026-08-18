@@ -1,0 +1,592 @@
+ import json
+import math
+import os
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox
+
+import psutil
+import pyttsx3
+from openai import OpenAI
+
+# ============================================================
+# JARVIS AI - CONFIGURATION
+# ============================================================
+
+APP_NAME = "JARVIS AI"
+DEFAULT_MODEL = "gpt-4o"
+
+APP_DIR = Path(os.getenv("APPDATA", Path.home())) / "JarvisAI"
+CONFIG_FILE = APP_DIR / "config.json"
+
+SYSTEM_PROMPT = """
+You are JARVIS, a highly capable personal AI assistant.
+
+Speak clearly, intelligently and concisely.
+You can help with programming, research, planning, mathematics,
+writing, troubleshooting and general questions.
+
+Do not pretend to have abilities you don't have.
+If the user asks for code, provide complete useful code.
+"""
+
+
+# ============================================================
+# CONFIG
+# ============================================================
+
+def load_config():
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+
+    if CONFIG_FILE.exists():
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+
+    return {
+        "api_key": "",
+        "model": DEFAULT_MODEL,
+        "voice": True
+    }
+
+
+def save_config(config):
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=4)
+
+
+# ============================================================
+# TEXT TO SPEECH
+# ============================================================
+
+class VoiceEngine:
+    def __init__(self):
+        self.enabled = True
+        self.engine = None
+
+        try:
+            self.engine = pyttsx3.init()
+            self.engine.setProperty("rate", 175)
+            self.engine.setProperty("volume", 1.0)
+        except Exception:
+            self.enabled = False
+
+    def speak(self, text):
+        if not self.enabled or not text:
+            return
+
+        def worker():
+            try:
+                self.engine.say(text)
+                self.engine.runAndWait()
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+# ============================================================
+# JARVIS GUI
+# ============================================================
+
+class JarvisApp:
+
+    BG = "#02090d"
+    PANEL = "#03141b"
+    PANEL2 = "#061d25"
+
+    CYAN = "#00f6ff"
+    CYAN2 = "#00a8b5"
+    WHITE = "#d9ffff"
+    GREEN = "#00ff9d"
+    RED = "#ff3154"
+    YELLOW = "#ffe66d"
+
+    def __init__(self, root):
+        self.root = root
+        self.root.title("JARVIS AI")
+        self.root.geometry("1400x850")
+        self.root.minsize(1000, 650)
+        self.root.configure(bg=self.BG)
+
+        self.config = load_config()
+        self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+        self.voice = VoiceEngine()
+        self.voice.enabled = self.config.get("voice", True)
+
+        self.client = None
+        if self.config.get("api_key"):
+            self.client = OpenAI(api_key=self.config["api_key"])
+
+        self.animation_angle = 0
+        self.pulse = 0
+
+        self.build_interface()
+        self.animate()
+        self.update_system_stats()
+
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def build_interface(self):
+        self.canvas = tk.Canvas(
+            self.root,
+            bg=self.BG,
+            highlightthickness=0
+        )
+        self.canvas.pack(fill="both", expand=True)
+
+        # Title
+        self.canvas.create_text(
+            45, 30,
+            text="J A R V I S",
+            fill=self.CYAN,
+            font=("Consolas", 26, "bold"),
+            anchor="w"
+        )
+        self.canvas.create_text(
+            48, 62,
+            text="PERSONAL ARTIFICIAL INTELLIGENCE SYSTEM",
+            fill=self.CYAN2,
+            font=("Consolas", 9),
+            anchor="w"
+        )
+
+        # Clock
+        self.clock_text = self.canvas.create_text(
+            1350, 35,
+            text="00:00:00",
+            fill=self.WHITE,
+            font=("Consolas", 15, "bold"),
+            anchor="e"
+        )
+
+        # Left status panel
+        self.create_panel(35, 105, 290, 280)
+        self.canvas.create_text(
+            55, 130,
+            text="SYSTEM STATUS",
+            fill=self.CYAN,
+            font=("Consolas", 13, "bold"),
+            anchor="w"
+        )
+
+        self.cpu_text = self.canvas.create_text(
+            55, 175,
+            text="CPU     0%",
+            fill=self.WHITE,
+            font=("Consolas", 12),
+            anchor="w"
+        )
+        self.ram_text = self.canvas.create_text(
+            55, 205,
+            text="MEMORY  0%",
+            fill=self.WHITE,
+            font=("Consolas", 12),
+            anchor="w"
+        )
+        self.status_text = self.canvas.create_text(
+            55, 245,
+            text="● ONLINE",
+            fill=self.GREEN,
+            font=("Consolas", 12, "bold"),
+            anchor="w"
+        )
+        self.model_text = self.canvas.create_text(
+            55, 280,
+            text=f"MODEL   {self.config.get('model', DEFAULT_MODEL)}",
+            fill=self.CYAN2,
+            font=("Consolas", 10),
+            anchor="w"
+        )
+        self.voice_text = self.canvas.create_text(
+            55, 315,
+            text="VOICE   ONLINE",
+            fill=self.CYAN2,
+            font=("Consolas", 10),
+            anchor="w"
+        )
+
+        # Central reactor
+        self.reactor = tk.Canvas(
+            self.root,
+            bg=self.BG,
+            width=430,
+            height=430,
+            highlightthickness=0
+        )
+        self.reactor.place(relx=0.50, rely=0.42, anchor="center")
+
+        # Right information panel
+        self.create_panel(1090, 105, 275, 280)
+        self.canvas.create_text(
+            1110, 130,
+            text="JARVIS CORE",
+            fill=self.CYAN,
+            font=("Consolas", 13, "bold"),
+            anchor="w"
+        )
+        self.canvas.create_text(
+            1110, 175,
+            text="NEURAL LINK",
+            fill=self.CYAN2,
+            font=("Consolas", 10),
+            anchor="w"
+        )
+        self.canvas.create_text(
+            1110, 205,
+            text="██████████████",
+            fill=self.GREEN,
+            font=("Consolas", 12),
+            anchor="w"
+        )
+        self.canvas.create_text(
+            1110, 250,
+            text="API CONNECTION",
+            fill=self.CYAN2,
+            font=("Consolas", 10),
+            anchor="w"
+        )
+
+        self.api_status = self.canvas.create_text(
+            1110, 280,
+            text="NOT CONFIGURED",
+            fill=self.RED,
+            font=("Consolas", 11, "bold"),
+            anchor="w"
+        )
+
+        # Chat panel
+        self.create_panel(35, 420, 1330, 270)
+        self.canvas.create_text(
+            55, 445,
+            text="COMMUNICATION CHANNEL",
+            fill=self.CYAN,
+            font=("Consolas", 12, "bold"),
+            anchor="w"
+        )
+
+        # Chat Text widget
+        self.chat = tk.Text(
+            self.root,
+            bg="#020c11",
+            fg=self.WHITE,
+            insertbackground=self.CYAN,
+            selectbackground="#07545c",
+            font=("Consolas", 10),
+            relief="flat",
+            borderwidth=0,
+            wrap="word"
+        )
+        self.chat.place(
+            relx=0.5, rely=0.655,
+            relwidth=0.91, relheight=0.225,
+            anchor="center"
+        )
+        self.chat.configure(state="disabled")
+
+        # Input
+        self.input_var = tk.StringVar()
+        self.input = tk.Entry(
+            self.root,
+            textvariable=self.input_var,
+            bg="#061c23",
+            fg=self.WHITE,
+            insertbackground=self.CYAN,
+            font=("Consolas", 12),
+            relief="flat"
+        )
+        self.input.place(
+            relx=0.38, rely=0.93,
+            relwidth=0.55, height=42,
+            anchor="center"
+        )
+        self.input.bind("<Return>", self.send_message)
+
+        # Send button
+        self.send_button = tk.Button(
+            self.root,
+            text="SEND",
+            command=self.send_message,
+            bg="#06343d",
+            fg=self.CYAN,
+            activebackground="#08717c",
+            activeforeground="white",
+            font=("Consolas", 11, "bold"),
+            relief="flat",
+            bd=0,
+            cursor="hand2"
+        )
+        self.send_button.place(
+            relx=0.70, rely=0.93,
+            width=100, height=42,
+            anchor="center"
+        )
+
+        # Settings button
+        tk.Button(
+            self.root,
+            text="SETTINGS",
+            command=self.settings,
+            bg="#041b21",
+            fg=self.CYAN2,
+            activebackground="#06343d",
+            activeforeground=self.CYAN,
+            font=("Consolas", 9, "bold"),
+            relief="flat",
+            bd=0,
+            cursor="hand2"
+        ).place(
+            relx=0.86, rely=0.93,
+            width=110, height=42,
+            anchor="center"
+        )
+
+        # Initial message
+        self.add_message("JARVIS", "Systems initialized. Awaiting your command.")
+        self.update_api_status()
+
+    def create_panel(self, x, y, width, height):
+        self.canvas.create_rectangle(
+            x, y, x + width, y + height,
+            fill=self.PANEL,
+            outline=self.CYAN2,
+            width=1
+        )
+
+        size = 15
+        for px, py, dx, dy in [
+            (x, y, 1, 1),
+            (x + width, y, -1, 1),
+            (x, y + height, 1, -1),
+            (x + width, y + height, -1, -1)
+        ]:
+            self.canvas.create_line(px, py, px + dx * size, py, fill=self.CYAN, width=2)
+            self.canvas.create_line(px, py, px, py + dy * size, fill=self.CYAN, width=2)
+
+    def animate(self):
+        self.reactor.delete("all")
+        width = 430
+        center = width // 2
+
+        self.animation_angle += 2
+        self.pulse += 0.08
+        pulse_size = math.sin(self.pulse) * 5
+
+        for radius, color, thickness in [
+            (180, "#06323a", 2),
+            (160, "#07545c", 1),
+            (135, self.CYAN2, 2),
+            (105, self.CYAN, 2),
+        ]:
+            self.reactor.create_oval(
+                center - radius, center - radius,
+                center + radius, center + radius,
+                outline=color, width=thickness
+            )
+
+        for i in range(24):
+            angle = math.radians(self.animation_angle + i * 15)
+            r1, r2 = 120, 145
+            x1 = center + math.cos(angle) * r1
+            y1 = center + math.sin(angle) * r1
+            x2 = center + math.cos(angle) * r2
+            y2 = center + math.sin(angle) * r2
+            color = self.CYAN if i % 3 == 0 else "#07545c"
+
+            self.reactor.create_line(x1, y1, x2, y2, fill=color, width=3)
+
+        r = 55 + pulse_size
+        self.reactor.create_oval(
+            center - r, center - r, center + r, center + r,
+            fill="#031b22", outline=self.CYAN, width=3
+        )
+
+        r2 = 35 + pulse_size / 2
+        self.reactor.create_oval(
+            center - r2, center - r2, center + r2, center + r2,
+            fill="#00606c", outline="#5fffff", width=2
+        )
+
+        r3 = 18
+        self.reactor.create_oval(
+            center - r3, center - r3, center + r3, center + r3,
+            fill="#00eaff", outline="white", width=1
+        )
+
+        self.reactor.create_text(
+            center, center + 85,
+            text="JARVIS CORE", fill=self.CYAN, font=("Consolas", 13, "bold")
+        )
+        self.reactor.create_text(
+            center, center + 108,
+            text="ONLINE", fill=self.GREEN, font=("Consolas", 9)
+        )
+
+        self.root.after(30, self.animate)
+
+    def update_system_stats(self):
+        try:
+            cpu = psutil.cpu_percent()
+            ram = psutil.virtual_memory().percent
+
+            self.canvas.itemconfig(self.cpu_text, text=f"CPU     {cpu:5.1f}%")
+            self.canvas.itemconfig(self.ram_text, text=f"MEMORY  {ram:5.1f}%")
+            self.canvas.itemconfig(self.clock_text, text=time.strftime("%H:%M:%S"))
+        except Exception:
+            pass
+
+        self.root.after(1000, self.update_system_stats)
+
+    def add_message(self, speaker, text):
+        self.chat.configure(state="normal")
+        color = self.CYAN if speaker == "JARVIS" else self.GREEN
+
+        self.chat.insert("end", f"\n[{speaker}]\n", ("speaker",))
+        self.chat.insert("end", f"{text}\n")
+        self.chat.tag_config("speaker", foreground=color, font=("Consolas", 10, "bold"))
+
+        self.chat.see("end")
+        self.chat.configure(state="disabled")
+
+    def send_message(self, event=None):
+        text = self.input_var.get().strip()
+        if not text:
+            return
+
+        self.input_var.set("")
+        self.add_message("YOU", text)
+
+        if not self.client:
+            self.add_message("JARVIS", "Open Settings and enter your OpenAI API key first.")
+            return
+
+        self.send_button.config(state="disabled", text="THINKING...")
+        threading.Thread(target=self.ask_ai, args=(text,), daemon=True).start()
+
+    def ask_ai(self, user_text):
+        try:
+            self.messages.append({"role": "user", "content": user_text})
+
+            response = self.client.chat.completions.create(
+                model=self.config.get("model", DEFAULT_MODEL),
+                messages=self.messages
+            )
+
+            answer = response.choices[0].message.content
+
+            self.messages.append({"role": "assistant", "content": answer})
+            self.root.after(0, lambda: self.finish_response(answer))
+
+        except Exception as e:
+            error = str(e)
+            self.root.after(0, lambda: self.finish_response("I encountered an API error:\n\n" + error))
+
+    def finish_response(self, answer):
+        self.add_message("JARVIS", answer)
+
+        if self.voice.enabled:
+            self.voice.speak(answer)
+
+        self.send_button.config(state="normal", text="SEND")
+
+    def settings(self):
+        window = tk.Toplevel(self.root)
+        window.title("JARVIS Settings")
+        window.geometry("520x330")
+        window.configure(bg=self.BG)
+        window.resizable(False, False)
+
+        tk.Label(
+            window, text="JARVIS CONFIGURATION",
+            bg=self.BG, fg=self.CYAN, font=("Consolas", 16, "bold")
+        ).pack(pady=20)
+
+        tk.Label(
+            window, text="OpenAI API Key",
+            bg=self.BG, fg=self.WHITE, font=("Consolas", 10)
+        ).pack(anchor="w", padx=35)
+
+        key_var = tk.StringVar(value=self.config.get("api_key", ""))
+        key_entry = tk.Entry(
+            window, textvariable=key_var,
+            bg=self.PANEL2, fg=self.WHITE,
+            insertbackground=self.CYAN, show="*",
+            relief="flat", font=("Consolas", 10)
+        )
+        key_entry.pack(fill="x", padx=35, pady=8, ipady=8)
+
+        tk.Label(
+            window, text="Model",
+            bg=self.BG, fg=self.WHITE, font=("Consolas", 10)
+        ).pack(anchor="w", padx=35, pady=(10, 0))
+
+        model_var = tk.StringVar(value=self.config.get("model", DEFAULT_MODEL))
+        model_entry = tk.Entry(
+            window, textvariable=model_var,
+            bg=self.PANEL2, fg=self.WHITE,
+            insertbackground=self.CYAN, relief="flat", font=("Consolas", 10)
+        )
+        model_entry.pack(fill="x", padx=35, pady=8, ipady=8)
+
+        voice_var = tk.BooleanVar(value=self.voice.enabled)
+        tk.Checkbutton(
+            window, text="Enable JARVIS voice",
+            variable=voice_var, bg=self.BG, fg=self.CYAN,
+            selectcolor=self.PANEL2, activebackground=self.BG,
+            activeforeground=self.CYAN, font=("Consolas", 10)
+        ).pack(pady=5)
+
+        def save():
+            self.config["api_key"] = key_var.get().strip()
+            self.config["model"] = model_var.get().strip()
+            self.config["voice"] = voice_var.get()
+
+            save_config(self.config)
+            self.voice.enabled = voice_var.get()
+
+            if self.config["api_key"]:
+                self.client = OpenAI(api_key=self.config["api_key"])
+            else:
+                self.client = None
+
+            self.canvas.itemconfig(self.model_text, text=f"MODEL   {self.config['model']}")
+            self.canvas.itemconfig(
+                self.voice_text,
+                text="VOICE   ONLINE" if self.voice.enabled else "VOICE   OFF"
+            )
+            self.update_api_status()
+            window.destroy()
+            messagebox.showinfo("JARVIS", "Configuration saved.")
+
+        tk.Button(
+            window, text="SAVE CONFIGURATION", command=save,
+            bg="#06343d", fg=self.CYAN, activebackground="#08717c",
+            activeforeground="white", font=("Consolas", 10, "bold"),
+            relief="flat", bd=0
+        ).pack(pady=12, ipadx=15, ipady=8)
+
+    def update_api_status(self):
+        if self.client:
+            self.canvas.itemconfig(self.api_status, text="CONNECTED", fill=self.GREEN)
+        else:
+            self.canvas.itemconfig(self.api_status, text="NOT CONFIGURED", fill=self.RED)
+
+    def close(self):
+        self.root.destroy()
+
+
+# ============================================================
+# START
+# ============================================================
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = JarvisApp(root)
+    root.mainloop()
